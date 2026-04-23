@@ -29,6 +29,7 @@ from email.utils import make_msgid
 
 import anthropic
 
+from .filters import drop_sensitive
 from .hub_client import HubClient
 
 
@@ -60,11 +61,10 @@ user's emotional state or private life. Do not mention anything tagged
 
 def recent_memories(client: HubClient) -> list[dict]:
     rows = client.list(limit=500)
+    rows = drop_sensitive(rows)  # shared with mirror.py; see scripts/filters.py
     cutoff = dt.datetime.utcnow() - dt.timedelta(days=WINDOW_DAYS)
     out = []
     for r in rows:
-        if any(t.startswith("sensitive-") or t.startswith("relationship:") for t in r.get("tags") or []):
-            continue
         try:
             ts = dt.datetime.strptime(r["updated_at"], "%Y-%m-%dT%H:%M:%SZ")
         except Exception:

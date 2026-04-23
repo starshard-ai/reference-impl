@@ -25,6 +25,7 @@ import sys
 
 import anthropic
 
+from .filters import drop_sensitive
 from .hub_client import HubClient
 
 
@@ -65,6 +66,11 @@ If nothing worth proposing, output {"proposals": []}.
 
 def recent_memories(client: HubClient) -> list[dict]:
     rows = client.list(limit=MAX_RECORDS)
+    # Hard filter for sensitive tags before any LLM exposure — Mirror must not
+    # propose operations on relationship-private / sensitive-partner-privacy
+    # memories. Matches the digest policy. Per SAFETY-CHARTER cross-tier red
+    # line, redaction-by-filter is more auditable than redaction-by-prompting.
+    rows = drop_sensitive(rows)
     cutoff = dt.datetime.utcnow() - dt.timedelta(hours=WINDOW_HOURS)
     fresh = []
     for r in rows:
