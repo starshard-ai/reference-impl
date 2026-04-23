@@ -1,0 +1,17 @@
+# Install to /etc/systemd/system/starshard-digest.service
+
+[Unit]
+Description=Starshard weekly digest
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/starshard
+EnvironmentFile=/opt/starshard/.env
+ExecStart=/opt/starshard/.venv/bin/python -m scripts.digest
+User=ubuntu
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

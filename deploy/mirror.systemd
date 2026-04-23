@@ -1,0 +1,19 @@
+# Install to /etc/systemd/system/ on your hub host.
+# Then: systemctl daemon-reload && systemctl enable --now starshard-mirror.timer
+
+# --- starshard-mirror.service ---
+[Unit]
+Description=Starshard Mirror — nightly consolidation
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/starshard
+EnvironmentFile=/opt/starshard/.env
+ExecStart=/opt/starshard/.venv/bin/python -m scripts.mirror
+User=ubuntu
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

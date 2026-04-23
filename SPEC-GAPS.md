@@ -105,6 +105,61 @@ backend (Meilisearch, OpenSearch) — that's Phase 1+.
 needing more can narrow via `tag` / `source` filters. Cursor-based pagination
 is a Phase 1 concern.
 
+## 9. Mirror consolidation frequency and scope
+
+**Gap**: ARCHITECTURE §4 describes Mirror as "offline consolidation passes
+(daily / weekly)" without pinning cadence or scope.
+
+**Decision**: Phase 0 Mirror runs **every 24h**, reads memories updated in
+the last 24h (capped at 200), proposes up to **5 consolidations per run**,
+writes them as a single `proposal awaits-user-approval` memory. Proposals
+are never auto-applied — surface-only.
+
+**Rationale**: nightly cadence balances freshness (users want improvement
+visible within a day) with cost (LLM calls are not free). 5 proposals keeps
+the review effort bounded; if Mirror thinks there are more, it should pick
+the top 5 by estimated value and defer the rest.
+
+**Alt considered**: continuous on-write consolidation (every new memory
+triggers a pass). Dropped — too expensive, too noisy, and breaks the
+"surface don't judge" invariant by coupling writes to inference.
+
+## 10. Weekly digest format + privacy scope
+
+**Gap**: no spec doc covers the user-facing digest surface, but PHILOSOPHY
+implies "improvement must be visible to the user".
+
+**Decision**: one plain-text email per week, 400-700 words, structured as
+headline + five bullets + proposals + themes + stuck items. Excludes any
+memory tagged `sensitive-*` or `relationship:*` (hard filter at fetch time,
+not just prompt-level) to respect cross-tier red lines from
+SAFETY-CHARTER.md.
+
+**Rationale**: email because it meets the user where they already are; plain
+text because markdown rendering varies across clients; short length because
+the goal is *visibility*, not *comprehensive audit*. The hard filter
+prevents the LLM from being asked to redact — redaction by filter is more
+auditable than redaction by prompting.
+
+## 11. CLAUDE.md template's behavioral contract
+
+**Gap**: architecture docs describe what the hub stores but not how agents
+should *use* it turn-by-turn. The `templates/CLAUDE.md` file in this repo
+is the first attempt at a behavioral contract.
+
+**Decision**: instruct the agent to (a) `list_memories(tag=briefing)` at
+session start, (b) `search_memories` before asking the user to re-explain
+past context, (c) `create_memory` on non-trivial decisions with at least
+2-3 tags and an explicit provenance confidence.
+
+**Known weakness**: this is a **prompt-side** contract; agents vary in how
+faithfully they follow CLAUDE.md over long sessions. A stronger enforcement
+would be harness-level hooks (e.g., auto-inject a briefing at session start)
+which is out of scope here and belongs in agent-specific config rather than
+the hub.
+
+---
+
 ## What this implies for architecture v2
 
 If I were patching the architecture repo based on these gaps, I'd:
@@ -116,5 +171,11 @@ If I were patching the architecture repo based on these gaps, I'd:
 - Publish a canonical provenance schema
 - Add a Chinese-tokenization note in QUICKSTART so Phase 0 implementors don't
   each reinvent it
+- Publish a canonical Mirror cadence + proposal output schema (gap #9)
+- Define the user-facing digest contract as a first-class architectural
+  surface, including the hard-filter rule for sensitive tags (gap #10)
+- Formalize the agent-side behavioral contract (what `create_memory` should
+  and should not be called for) so it's not reinvented by every Phase 0
+  implementor (gap #11)
 
 These are small patches — the architecture repo is already 90% there.

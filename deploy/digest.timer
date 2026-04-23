@@ -1,0 +1,13 @@
+# Install to /etc/systemd/system/starshard-digest.timer
+# Fires Sundays at 22:00 local.
+
+[Unit]
+Description=Send Starshard weekly digest every Sunday night
+
+[Timer]
+OnCalendar=Sun *-*-* 22:00:00
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+# Install to /etc/systemd/system/starshard-mirror.timer
+
+[Unit]
+Description=Run Starshard Mirror nightly at 03:00 local
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

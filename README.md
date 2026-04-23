@@ -5,60 +5,108 @@
 A minimal, readable reference server for the memory substrate described in
 [`starshard-ai/architecture-v1`](https://github.com/starshard-ai/architecture-v1).
 
-Phase 0 scope:
+Phase 0 ships three layers:
 
-- SQLite-backed memory records (id, source, tags, summary, content,
-  provenance, timestamps, version, archived)
-- Five core tools exposed over REST and a JSON-RPC MCP bridge:
-  `create_memory`, `get_memory`, `update_memory`, `list_memories`,
-  `search_memories`
-- Bearer-token auth on every request (single shared secret)
-- Full-text search via SQLite FTS5
-- One-command bringup via `docker compose`
+1. **Memory hub** — FastAPI + SQLite + JSON-RPC MCP bridge. Persistent,
+   searchable memory for your agent(s).
+2. **Mirror consolidation** — nightly `scripts/mirror.py` that reviews recent
+   memories and writes `proposal` memories for your next session to review.
+3. **Weekly digest** — `scripts/digest.py` SMTPs you a summary of what the
+   system learned last week, so improvement is visible rather than invisible.
 
-Out of scope for Phase 0: dispatch layer, Mirror consolidation, ambient
-capture. See the architecture repo for the full picture.
+All three are Apache-2.0, written from the public architecture-v1 docs
+only (see [`SPEC-GAPS.md`](./SPEC-GAPS.md) for interpretation decisions).
 
-## Quick start
+## What you get when it's running
+
+- Every Claude Code / Codex / MCP-capable agent session has persistent memory
+  across machines and sessions.
+- The `templates/CLAUDE.md` file tells your agent to use memory *without*
+  you having to prompt it each turn — `search_memories` at session start,
+  `create_memory` on every non-trivial decision.
+- Mirror runs at 03:00 local, writes a single `[Mirror] N proposals...` memory
+  you can review when you want.
+- Sunday 22:00, you get an email titled `[Starshard Weekly] ... — N memories`
+  with five crisp bullets of what the system learned.
+
+## Five-minute setup (local)
 
 ```sh
-# 1. Generate a strong bearer token
-python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-# Save it somewhere safe; agents will need it.
-
-# 2. Set env + start
+# 1. Generate a bearer token
+python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > .hub_token
 cp .env.example .env
-# edit .env and set HUB_API_TOKEN to the value from step 1
-export $(grep -v '^#' .env | xargs)   # or use a dotenv loader
-docker compose up --build -d
+sed -i.bak "s/change-me.*/$(cat .hub_token)/" .env
+
+# 2. Start the hub
+docker compose --env-file .env up --build -d
 
 # 3. Health check
 curl -s http://localhost:8080/healthz
-# -> {"ok":true,"version":"0.1.0"}
+# -> {"ok":true,"version":"0.2.0"}
 
-# 4. Round-trip
-TOKEN="$HUB_API_TOKEN"
-curl -sH "Authorization: Bearer $TOKEN" \
-     -H "Content-Type: application/json" \
-     -d '{"source":"demo","summary":"hello","content":"first memory","tags":["demo"]}' \
-     http://localhost:8080/memory
-# -> {"id":"mem_...", "summary":"hello", ...}
+# 4. Wire your Claude Code — add to ~/.claude/mcp.json:
+# {
+#   "mcpServers": {
+#     "starshard-hub": {
+#       "type": "http",
+#       "url": "http://localhost:8080/mcp",
+#       "headers": {"Authorization": "Bearer <paste from .hub_token>"}
+#     }
+#   }
+# }
 
-curl -sH "Authorization: Bearer $TOKEN" \
-     "http://localhost:8080/memory?tag=demo"
-# -> [ {...} ]
+# 5. Append templates/CLAUDE.md to ~/.claude/CLAUDE.md so the agent uses it.
 ```
 
-## Running without Docker
+## Five-minute setup (AWS, your own box)
+
+If you want the hub reachable from multiple devices:
 
 ```sh
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-export HUB_API_TOKEN=<your token>
-export HUB_DB_PATH=./data/hub.sqlite
-mkdir -p data
-uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8080
+export HUB_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+echo "Save this token: $HUB_API_TOKEN"
+bash scripts/deploy-aws.sh
 ```
+
+Provisions a t4g.small in ap-northeast-1, installs Docker, runs the hub,
+prints public IP + MCP config snippet. Needs `aws` CLI configured (see
+[`INSTALL.md`](./INSTALL.md) for the production-grade Cloudflare Tunnel
+variant — do that before trusting it with real data).
+
+## Self-improvement surfaces
+
+Memory persistence alone is just storage. The value shows up when:
+
+### Mirror proposes consolidations overnight
+
+```sh
+# one-off test run
+python -m scripts.mirror
+
+# production: systemd timer (see deploy/README.md)
+sudo cp deploy/mirror.systemd /etc/systemd/system/starshard-mirror.service
+sudo cp deploy/mirror.timer   /etc/systemd/system/starshard-mirror.timer
+sudo systemctl enable --now starshard-mirror.timer
+```
+
+Mirror reads the last 24h of memories, asks Claude to spot
+merge/supersede/add-tag opportunities, writes ONE `proposal` memory with up
+to five items. Your next Claude Code session (seeing `awaits-user-approval`
+tag) will surface them for your review.
+
+### Weekly digest keeps improvement visible
+
+```sh
+# one-off test run
+python -m scripts.digest
+
+# production: systemd timer, Sunday 22:00 local
+sudo cp deploy/digest.systemd /etc/systemd/system/starshard-digest.service
+sudo cp deploy/digest.timer   /etc/systemd/system/starshard-digest.timer
+sudo systemctl enable --now starshard-digest.timer
+```
+
+Requires `ANTHROPIC_API_KEY` + `SMTP_*` + `DIGEST_TO` in `.env`.
 
 ## REST surface
 
@@ -74,29 +122,6 @@ uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8080
 
 All endpoints except `/healthz` require `Authorization: Bearer <HUB_API_TOKEN>`.
 
-## MCP wiring
-
-The `/mcp` endpoint accepts standard JSON-RPC 2.0 payloads for `initialize`,
-`tools/list`, and `tools/call`. Any MCP client that speaks HTTP can connect.
-Example client-side config snippet:
-
-```json
-{
-  "mcpServers": {
-    "starshard-hub": {
-      "type": "http",
-      "url": "http://localhost:8080/mcp",
-      "headers": {
-        "Authorization": "Bearer <your HUB_API_TOKEN>"
-      }
-    }
-  }
-}
-```
-
-The full MCP streamable-HTTP transport (SSE, resumable streams) is deferred to
-v0.2. See [`SPEC-GAPS.md`](./SPEC-GAPS.md) §2 for the decision.
-
 ## Tests
 
 ```sh
@@ -105,47 +130,24 @@ export HUB_API_TOKEN=test-token
 pytest -q
 ```
 
-13 tests covering REST + MCP bridge + auth + archive semantics + content-size
-limits + FTS search.
-
-## Going public (Cloudflare Tunnel + Access)
-
-See [`INSTALL.md`](./INSTALL.md) for a step-by-step walkthrough that takes you
-from a local-only hub to `https://hub.your-domain.com` with email-OTP human
-access and service-token agent access.
-
 ## Project layout
 
 ```
-app/
-  __init__.py       package marker
-  config.py         env-driven Settings dataclass
-  db.py             SQLite store (schema, CRUD, FTS5)
-  models.py         pydantic request/response shapes
-  auth.py           bearer-token middleware
-  mcp.py            JSON-RPC bridge (5 tools)
-  main.py           FastAPI app factory
-tests/              pytest suite
-Dockerfile          python 3.12-slim + uvicorn
-compose.yaml        one-command bringup + volume
-INSTALL.md          Cloudflare Tunnel + Access walkthrough
-SPEC-GAPS.md        architecture doc gaps + interpretations made here
+app/                 hub server (see main.py for the route map)
+scripts/             mirror + digest + deploy helpers
+templates/           user-side CLAUDE.md to teach your agent
+deploy/              systemd unit files + launchd notes
+tests/               pytest suite
+Dockerfile           python 3.12-slim + uvicorn
+compose.yaml         one-command bringup + volume
+INSTALL.md           Cloudflare Tunnel + Access walkthrough (production)
+SPEC-GAPS.md         architecture doc gaps + interpretations made here
 ```
-
-## What this is *not*
-
-- A production-ready memory hub. The hub you see running on a real Starshard
-  deployment has additional layers — Mirror consolidation, multi-agent
-  dispatch, cross-tier Ambassador proxies — that are out of scope here.
-- A port of a closed-source service. This repo was written from the public
-  architecture-v1 docs only; interpretation choices are logged in
-  SPEC-GAPS.md.
 
 ## Companion repos
 
 - [`starshard-ai/architecture-v1`](https://github.com/starshard-ai/architecture-v1)
-  — architecture / safety charter / quickstart / philosophy. Read this first
-  for the conceptual model.
+  — architecture / safety charter / quickstart / philosophy.
 
 ## License
 
