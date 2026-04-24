@@ -57,12 +57,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def create(req: CreateMemoryReq) -> MemoryRecord:
         if len(req.content.encode("utf-8")) > settings.max_content_bytes:
             raise HTTPException(status_code=413, detail="content too large")
+        if req.supersedes and store.get(req.supersedes) is None:
+            raise HTTPException(status_code=400, detail=f"supersedes target not found: {req.supersedes}")
         rec = store.create(
             source=req.source,
             summary=req.summary,
             content=req.content,
             tags=req.tags,
             provenance=req.provenance,
+            assumptions=req.assumptions,
+            supersedes=req.supersedes,
         )
         return MemoryRecord(**rec)
 
@@ -84,6 +88,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             tags=req.tags,
             provenance=req.provenance,
             archived=req.archived,
+            assumptions=req.assumptions,
         )
         if rec is None:
             raise HTTPException(status_code=404, detail="not found")

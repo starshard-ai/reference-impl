@@ -1,0 +1,13 @@
+# Fires every 12h. Cheaper than Mirror (which runs nightly) because the
+# assumption checker only engages when new memories with assumptions arrive.
+
+[Unit]
+Description=Run Starshard assumption-layer conflict checker twice daily
+
+[Timer]
+OnCalendar=*-*-* 06,18:00:00
+Persistent=true
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target

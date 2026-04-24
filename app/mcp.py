@@ -35,6 +35,15 @@ def _tools_schema() -> list[dict[str, Any]]:
                     "content": {"type": "string", "description": "Full body; markdown accepted."},
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "provenance": {"type": "object", "description": "Optional provenance metadata."},
+                    "assumptions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Implicit preconditions this memory rests on. Used by the assumption-layer conflict checker."
+                    },
+                    "supersedes": {
+                        "type": "string",
+                        "description": "Optional id of a predecessor memory this one replaces. The server updates the predecessor's superseded_by pointer."
+                    },
                 },
             },
         },
@@ -60,6 +69,7 @@ def _tools_schema() -> list[dict[str, Any]]:
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "provenance": {"type": "object"},
                     "archived": {"type": "boolean"},
+                    "assumptions": {"type": "array", "items": {"type": "string"}},
                 },
             },
         },
@@ -150,12 +160,17 @@ def _format_record(rec: dict[str, Any]) -> str:
 
 def _call_tool(name: str, args: dict[str, Any], store: Store) -> dict[str, Any]:
     if name == "create_memory":
+        supersedes = args.get("supersedes")
+        if supersedes and store.get(supersedes) is None:
+            raise ToolError(f"supersedes target not found: {supersedes}")
         rec = store.create(
             source=args.get("source", ""),
             summary=args.get("summary", ""),
             content=args.get("content", ""),
             tags=list(args.get("tags") or []),
             provenance=args.get("provenance"),
+            assumptions=list(args.get("assumptions") or []),
+            supersedes=supersedes,
         )
         return _wrap_record(rec)
 
@@ -172,6 +187,7 @@ def _call_tool(name: str, args: dict[str, Any], store: Store) -> dict[str, Any]:
             tags=args.get("tags"),
             provenance=args.get("provenance"),
             archived=args.get("archived"),
+            assumptions=args.get("assumptions"),
         )
         return _wrap_record(rec)
 

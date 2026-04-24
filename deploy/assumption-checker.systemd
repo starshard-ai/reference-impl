@@ -1,0 +1,17 @@
+# Install to /etc/systemd/system/starshard-assumption-checker.service
+
+[Unit]
+Description=Starshard assumption-layer conflict checker
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/starshard
+EnvironmentFile=/opt/starshard/.env
+ExecStart=/opt/starshard/.venv/bin/python -m scripts.assumption_checker
+User=ubuntu
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

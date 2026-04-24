@@ -5,13 +5,18 @@
 A minimal, readable reference server for the memory substrate described in
 [`starshard-ai/architecture-v1`](https://github.com/starshard-ai/architecture-v1).
 
-Phase 0 ships three layers:
+Phase 0 ships four layers:
 
 1. **Memory hub** — FastAPI + SQLite + JSON-RPC MCP bridge. Persistent,
-   searchable memory for your agent(s).
+   searchable memory for your agent(s). v0.3+ records carry an optional
+   `assumptions` list and `supersedes`/`superseded_by` pointers.
 2. **Mirror consolidation** — nightly `scripts/mirror.py` that reviews recent
    memories and writes `proposal` memories for your next session to review.
-3. **Weekly digest** — `scripts/digest.py` SMTPs you a summary of what the
+3. **Assumption-layer conflict checker** — `scripts/assumption_checker.py`
+   runs every 12h, looks for logical conflicts between memory assumption
+   sets (not just embedding similarity), surfaces proposals. Brian Williams
+   ATMS-inspired; see SPEC-GAPS.md §12.
+4. **Weekly digest** — `scripts/digest.py` SMTPs you a summary of what the
    system learned last week, so improvement is visible rather than invisible.
 
 All three are Apache-2.0, written from the public architecture-v1 docs

@@ -141,6 +141,41 @@ the goal is *visibility*, not *comprehensive audit*. The hard filter
 prevents the LLM from being asked to redact — redaction by filter is more
 auditable than redaction by prompting.
 
+## 12. Assumption-layer conflict detection (v0.3)
+
+**Gap**: ARCHITECTURE.md §consolidation mentions "contradiction detection"
+but doesn't specify at what layer (surface text, embedding, logical). Nor
+does it define a schema for tracking the assumptions a memory rests on.
+
+**Decision (v0.3)**: Each memory record gains three optional fields —
+`assumptions: list[str]`, `supersedes: mem_id?`, `superseded_by: mem_id?`.
+Conflict detection runs as a separate cron (`scripts/assumption_checker.py`,
+every 12h) that asks an LLM to find conflicts at the assumption-entailment
+level. Writes proposals tagged `proposal + awaits-user-approval +
+assumption-conflict`. Nothing is auto-applied. Supersedes pointers are
+bidirectional (setting `supersedes: X` on a new memory automatically sets
+`superseded_by: new_id` on X in the same transaction).
+
+**Rationale**: Inspired by Brian Williams' ATMS / de Kleer truth maintenance
+work. Dedup and embedding similarity catch textual near-duplicates; they
+miss conflicts where two memories textually look unrelated but rest on
+incompatible assumptions ("use account A" vs "use account B"). The
+assumption layer is the place those conflicts are legible. Original
+Macheng-era design exploration at hub memos mem_5a67099ba541 +
+mem_df8b41496958 + mem_8becb158c944; this v0.3 implements the minimum
+viable subset of that design.
+
+**Out of scope for v0.3**: full propositional ATMS with unit-resolution
+inference; explicit justification graphs. These are v0.4+ if ever needed —
+for the Phase 0 target audience (personal memory hub, <10k memories), an
+LLM-as-oracle on the assumption layer is both cheap enough and reliable
+enough. Formal ATMS matters at scale orders of magnitude larger.
+
+**Backward compatibility**: existing v0.2 memories have empty `assumptions`,
+null `supersedes`/`superseded_by`, and the checker skips records with empty
+assumption lists. Upgrade is zero-friction — old memories simply don't
+participate in assumption-layer analysis.
+
 ## 11. CLAUDE.md template's behavioral contract
 
 **Gap**: architecture docs describe what the hub stores but not how agents

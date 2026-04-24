@@ -27,17 +27,21 @@ def new_memory_id() -> str:
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS memory (
-    id              TEXT PRIMARY KEY,
-    source          TEXT NOT NULL,
-    summary         TEXT NOT NULL,
-    content         TEXT NOT NULL DEFAULT '',
-    tags_json       TEXT NOT NULL DEFAULT '[]',
-    tags_flat       TEXT NOT NULL DEFAULT '',  -- space-separated, lowered, for LIKE lookups
-    provenance_json TEXT,
-    created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL,
-    version         INTEGER NOT NULL DEFAULT 1,
-    archived        INTEGER NOT NULL DEFAULT 0
+    id                TEXT PRIMARY KEY,
+    source            TEXT NOT NULL,
+    summary           TEXT NOT NULL,
+    content           TEXT NOT NULL DEFAULT '',
+    tags_json         TEXT NOT NULL DEFAULT '[]',
+    tags_flat         TEXT NOT NULL DEFAULT '',  -- space-separated, lowered, for LIKE lookups
+    provenance_json   TEXT,
+    created_at        TEXT NOT NULL,
+    updated_at        TEXT NOT NULL,
+    version           INTEGER NOT NULL DEFAULT 1,
+    archived          INTEGER NOT NULL DEFAULT 0,
+    -- v0.3 assumption layer (Brian Williams ATMS-style, optional fields):
+    assumptions_json  TEXT NOT NULL DEFAULT '[]',
+    supersedes_id     TEXT,
+    superseded_by_id  TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_memory_source ON memory(source);
@@ -88,6 +92,18 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
         self._conn.executescript(_SCHEMA)
+        self._migrate_v03()
+
+    def _migrate_v03(self) -> None:
+        """Idempotent add of v0.3 assumption-layer columns for pre-existing DBs."""
+        existing = {row[1] for row in self._conn.execute("PRAGMA table_info(memory)").fetchall()}
+        for name, ddl in [
+            ("assumptions_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("supersedes_id", "TEXT"),
+            ("superseded_by_id", "TEXT"),
+        ]:
+            if name not in existing:
+                self._conn.execute(f"ALTER TABLE memory ADD COLUMN {name} {ddl}")
 
     def close(self) -> None:
         self._conn.close()
@@ -112,13 +128,17 @@ class Store:
         content: str,
         tags: list[str],
         provenance: Optional[dict],
+        assumptions: Optional[list[str]] = None,
+        supersedes: Optional[str] = None,
     ) -> dict:
         mem_id = new_memory_id()
         now = now_iso()
+        assumptions = assumptions or []
         with self._tx() as c:
             c.execute(
                 "INSERT INTO memory(id,source,summary,content,tags_json,tags_flat,provenance_json,"
-                "created_at,updated_at,version,archived) VALUES(?,?,?,?,?,?,?,?,?,1,0)",
+                "created_at,updated_at,version,archived,assumptions_json,supersedes_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,1,0,?,?)",
                 (
                     mem_id,
                     source,
@@ -129,8 +149,16 @@ class Store:
                     json.dumps(provenance, ensure_ascii=False) if provenance else None,
                     now,
                     now,
+                    json.dumps(assumptions, ensure_ascii=False),
+                    supersedes,
                 ),
             )
+            # If this memory supersedes another, set the reverse pointer on the predecessor.
+            if supersedes:
+                c.execute(
+                    "UPDATE memory SET superseded_by_id=?, updated_at=?, version=version+1 WHERE id=?",
+                    (mem_id, now, supersedes),
+                )
         return self.get(mem_id)  # type: ignore[return-value]
 
     def get(self, mem_id: str) -> Optional[dict]:
@@ -146,6 +174,7 @@ class Store:
         tags: Optional[list[str]] = None,
         provenance: Optional[dict] = None,
         archived: Optional[bool] = None,
+        assumptions: Optional[list[str]] = None,
     ) -> Optional[dict]:
         existing = self.get(mem_id)
         if not existing:
@@ -155,11 +184,12 @@ class Store:
         new_tags = tags if tags is not None else existing["tags"]
         new_prov = provenance if provenance is not None else existing.get("provenance")
         new_arch = 1 if (archived if archived is not None else existing["archived"]) else 0
+        new_assumptions = assumptions if assumptions is not None else existing["assumptions"]
         now = now_iso()
         with self._tx() as c:
             c.execute(
                 "UPDATE memory SET summary=?, content=?, tags_json=?, tags_flat=?, provenance_json=?,"
-                "updated_at=?, version=version+1, archived=? WHERE id=?",
+                "updated_at=?, version=version+1, archived=?, assumptions_json=? WHERE id=?",
                 (
                     new_summary,
                     new_content,
@@ -168,6 +198,7 @@ class Store:
                     json.dumps(new_prov, ensure_ascii=False) if new_prov is not None else None,
                     now,
                     new_arch,
+                    json.dumps(new_assumptions, ensure_ascii=False),
                     mem_id,
                 ),
             )
@@ -221,6 +252,13 @@ class Store:
 
 
 def _row_to_record(row: sqlite3.Row) -> dict:
+    # Backward compat: older rows may not have v0.3 columns yet in-memory even
+    # after ALTER TABLE on the file, since sqlite3.Row lookup raises on missing.
+    def _col(name: str, default=None):
+        try:
+            return row[name]
+        except (IndexError, KeyError):
+            return default
     return {
         "id": row["id"],
         "source": row["source"],
@@ -232,4 +270,7 @@ def _row_to_record(row: sqlite3.Row) -> dict:
         "updated_at": row["updated_at"],
         "version": row["version"],
         "archived": bool(row["archived"]),
+        "assumptions": json.loads(_col("assumptions_json", "[]") or "[]"),
+        "supersedes": _col("supersedes_id"),
+        "superseded_by": _col("superseded_by_id"),
     }
