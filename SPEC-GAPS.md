@@ -160,10 +160,9 @@ bidirectional (setting `supersedes: X` on a new memory automatically sets
 work. Dedup and embedding similarity catch textual near-duplicates; they
 miss conflicts where two memories textually look unrelated but rest on
 incompatible assumptions ("use account A" vs "use account B"). The
-assumption layer is the place those conflicts are legible. Original
-Macheng-era design exploration at hub memos mem_5a67099ba541 +
-mem_df8b41496958 + mem_8becb158c944; this v0.3 implements the minimum
-viable subset of that design.
+assumption layer is the place those conflicts are legible. The original design
+exploration predates this repo and lives in the maintainer's private
+memory hub; this v0.3 implements the minimum viable subset of that design.
 
 **Out of scope for v0.3**: full propositional ATMS with unit-resolution
 inference; explicit justification graphs. These are v0.4+ if ever needed —

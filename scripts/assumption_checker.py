@@ -181,7 +181,7 @@ def run() -> int:
         "content": body,
         "tags": [
             "proposal", "awaits-user-approval", "assumption-conflict",
-            "compiled", "semantic", "owner:macheng",
+            "compiled", "semantic",
         ],
         "assumptions": ["a human reviews before any memory is modified"],
         "provenance": {
