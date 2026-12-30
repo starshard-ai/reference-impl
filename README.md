@@ -114,7 +114,9 @@ By default, SSH accepts connections from any address, and logging in needs the
 key. To allow only your own network, set `SSH_CIDR` to an IPv4 range before the
 first run, for example `export SSH_CIDR=203.0.113.7/32`. If your address changes
 later, update the security group or you will not be able to connect. A security
-group that already exists keeps its rules; the script warns you instead.
+group that already exists keeps its rules; the script warns you instead, and
+repeats the warning at the end. It also prints a note if the range is wider than
+`/8`, for example `/3` typed instead of `/32`.
 
 Each device needs the SSH key and its own tunnel. To serve the hub over the
 internet instead, use the Cloudflare Tunnel setup in [`INSTALL.md`](./INSTALL.md).
