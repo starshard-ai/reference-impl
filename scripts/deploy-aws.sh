@@ -1,17 +1,18 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
 # Starshard "deploy to AWS in 5 minutes" — provision a t4g.small, install Docker,
-# run the hub, open ports. Requires `aws` CLI configured and a default VPC.
+# run the hub on the instance's loopback address. Only SSH (port 22) is opened.
+# Requires `aws` CLI configured and a default VPC.
 #
 # Usage:
 #   HUB_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
 #   export HUB_API_TOKEN
 #   bash scripts/deploy-aws.sh
 #
-# Result: prints the public IP and a ready-to-use MCP config snippet.
+# Result: prints an SSH tunnel command and a ready-to-use MCP config snippet.
 #
-# This is a minimum-viable deployer. For production use Cloudflare Tunnel per
-# INSTALL.md so you don't expose a public port.
+# This is a minimum-viable deployer. To serve the hub over the internet, use
+# Cloudflare Tunnel per INSTALL.md instead of opening port 8080.
 
 set -euo pipefail
 
@@ -25,6 +26,48 @@ if [[ -z "${HUB_API_TOKEN:-}" ]]; then
   echo "ERROR: HUB_API_TOKEN must be set (see usage above)." >&2
   exit 1
 fi
+
+# Lists inbound rules of the reused group that let traffic reach port 8080.
+# Reports only: other instances may use the group, so the owner decides.
+SG_WARNING=""
+check_reused_sg() {
+  local rules rule_id proto from to cidr4 cidr6 group prefix src ports
+  # shellcheck disable=SC2016  # backticks are JMESPath literals
+  if ! rules=$(aws ec2 describe-security-group-rules --region "$REGION" \
+    --filters "Name=group-id,Values=$SG_ID" \
+    --query 'SecurityGroupRules[?IsEgress==`false` && (IpProtocol==`"-1"` || (IpProtocol==`"tcp"` && FromPort<=`8080` && ToPort>=`8080`))].[SecurityGroupRuleId,IpProtocol,FromPort,ToPort,CidrIpv4,CidrIpv6,ReferencedGroupInfo.GroupId,PrefixListId]' \
+    --output text); then
+    SG_WARNING="WARNING: could not read the rules of security group $SG_ID.
+Check in the AWS console whether it still allows inbound port 8080."
+    return
+  fi
+  while IFS=$'\t' read -r rule_id proto from to cidr4 cidr6 group prefix; do
+    [[ "$rule_id" == sgr-* ]] || continue
+    src="unknown source"
+    for candidate in "$cidr4" "$cidr6" "$group" "$prefix"; do
+      if [[ -n "$candidate" && "$candidate" != "None" ]]; then src="$candidate"; break; fi
+    done
+    ports="$proto $from-$to"
+    if [[ "$proto" == "-1" ]]; then ports="all traffic"; fi
+    SG_WARNING+="
+  $rule_id ($ports from $src)"
+    if [[ "$proto" == "-1" || "$from" != "$to" ]]; then
+      SG_WARNING+="
+    Also covers other ports. Make sure port 22 stays allowed before removing it."
+    fi
+    SG_WARNING+="
+    aws ec2 revoke-security-group-ingress --region $REGION --group-id $SG_ID --security-group-rule-ids $rule_id"
+  done <<< "$rules"
+  if [[ -n "$SG_WARNING" ]]; then
+    SG_WARNING="WARNING: security group $SG_ID already existed and still allows inbound port 8080.
+This script did not change it. Any older hub using this group may be exposed
+over plain HTTP. To remove a rule, run the command below it. Clients that
+connect directly to port 8080 will lose access.
+$SG_WARNING
+
+An older hub also needs a new token: see INSTALL.md, \"Closing an older AWS deployment\"."
+  fi
+}
 
 echo "=== [1/6] resolving Ubuntu 24.04 arm64 AMI in $REGION ==="
 if [[ -z "$AMI_ID" ]]; then
@@ -56,11 +99,11 @@ if [[ "$SG_ID" == "None" || -z "$SG_ID" ]]; then
     --query 'GroupId' --output text)
   aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$SG_ID" \
     --protocol tcp --port 22 --cidr 0.0.0.0/0
-  aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$SG_ID" \
-    --protocol tcp --port 8080 --cidr 0.0.0.0/0
-  echo "Created SG $SG_ID with 22 + 8080 open."
+  echo "Created SG $SG_ID with port 22 open."
 else
   echo "SG $SG_ID already exists."
+  check_reused_sg
+  if [[ -n "$SG_WARNING" ]]; then printf '\n%s\n\n' "$SG_WARNING" >&2; fi
 fi
 
 echo "=== [4/6] rendering cloud-init user data ==="
@@ -75,7 +118,6 @@ runcmd:
   - cd /opt/starshard && mkdir -p data
   - echo 'HUB_API_TOKEN=${HUB_API_TOKEN}' > /opt/starshard/.env
   - echo 'HUB_DB_PATH=/data/hub.sqlite' >> /opt/starshard/.env
-  - echo 'HUB_PUBLISH_HOST=0.0.0.0' >> /opt/starshard/.env
   - cd /opt/starshard && docker compose --env-file .env up -d --build
 EOF
 )
@@ -98,11 +140,17 @@ PUBLIC_IP=$(aws ec2 describe-instances --region "$REGION" --instance-ids "$INSTA
 cat <<MSG
 
 ================================================================
-  Starshard hub deploying on: http://$PUBLIC_IP:8080
+  Starshard hub deploying on instance $INSTANCE_ID ($PUBLIC_IP)
 
-  cloud-init takes ~2 minutes to install Docker + start the hub.
-  Check readiness:
-    curl -s http://$PUBLIC_IP:8080/healthz
+  The hub listens on the instance's localhost only. From your computer, open an
+  SSH tunnel and keep it running while you use the hub:
+    ssh -i ~/.ssh/${KEY_NAME}.pem -o ExitOnForwardFailure=yes -N -L 8080:127.0.0.1:8080 ubuntu@$PUBLIC_IP
+  If port 8080 is taken on your computer, use -L 18080:127.0.0.1:8080 and
+  localhost:18080 below.
+
+  cloud-init takes a few minutes to install Docker + start the hub.
+  Check readiness through the tunnel:
+    curl -s http://localhost:8080/healthz
   Expect: {"ok":true,"version":"..."}
 
   SSH:
@@ -115,13 +163,14 @@ cat <<MSG
       "mcpServers": {
         "starshard-hub": {
           "type": "http",
-          "url": "http://$PUBLIC_IP:8080/mcp",
+          "url": "http://localhost:8080/mcp",
           "headers": { "Authorization": "Bearer $HUB_API_TOKEN" }
         }
       }
     }
 
-  For production, front this with Cloudflare Tunnel (see INSTALL.md) so the
-  hub is not on a public port.
+  To serve the hub over the internet, use Cloudflare Tunnel (see INSTALL.md).
+  Do not open port 8080.
 ================================================================
 MSG
+if [[ -n "$SG_WARNING" ]]; then printf '\n%s\n' "$SG_WARNING" >&2; fi
