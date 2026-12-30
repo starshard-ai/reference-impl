@@ -20,8 +20,9 @@ artifact, so breaking changes may happen — they will be called out.
   port 8080 and prints the command to remove each rule. It does not change the
   group itself.
 - `scripts/deploy-aws.sh` accepts an optional `SSH_CIDR` that limits SSH in a new
-  security group to one IPv4 range. Unset, SSH stays open to any address and the
-  script says so.
+  security group to one IPv4 range. Unset or `/0`, SSH stays open to any address and
+  the script says so. It also points out ranges wider than `/8`, and repeats at the
+  end when a reused group means `SSH_CIDR` was not applied.
 - `HUB_HOST` defaults to `127.0.0.1` in the app settings.
 
 ### Security

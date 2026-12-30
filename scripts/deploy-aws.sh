@@ -106,6 +106,7 @@ else
 fi
 
 echo "=== [3/6] ensuring security group $SG_NAME ==="
+SSH_WARNING=""
 SG_ID=$(aws ec2 describe-security-groups --region "$REGION" \
   --filters "Name=group-name,Values=$SG_NAME" \
   --query 'SecurityGroups[0].GroupId' --output text 2>/dev/null || true)
@@ -116,16 +117,25 @@ if [[ "$SG_ID" == "None" || -z "$SG_ID" ]]; then
   aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$SG_ID" \
     --protocol tcp --port 22 --cidr "${SSH_CIDR:-0.0.0.0/0}"
   echo "Created SG $SG_ID with port 22 open to ${SSH_CIDR:-any address}."
-  if [[ -z "$SSH_CIDR" ]]; then
+  # Below /8 is wider than the largest block given to one network, and catches a
+  # dropped digit: /32, /24 and /16 become /3, /2 and /1.
+  SSH_PREFIX="${SSH_CIDR##*/}"
+  if [[ -z "$SSH_CIDR" || "$SSH_PREFIX" == "0" ]]; then
     echo "NOTE: anyone can reach SSH, though logging in needs your key. To limit it," >&2
-    echo "change the group's port 22 rule. For a new group, set SSH_CIDR beforehand." >&2
+    echo "change the group's port 22 rule. For a new group, set SSH_CIDR to your own" >&2
+    echo "range beforehand." >&2
+  elif (( SSH_PREFIX < 8 )); then
+    echo "NOTE: SSH_CIDR=$SSH_CIDR lets $(( 1 << (32 - SSH_PREFIX) )) addresses reach SSH. Check the" >&2
+    echo "number after the slash: /32 is a single address. To correct it, change the" >&2
+    echo "group's port 22 rule." >&2
   fi
 else
   echo "SG $SG_ID already exists."
   if [[ -n "$SSH_CIDR" ]]; then
-    echo "WARNING: SSH_CIDR was not applied. It only affects a new security group, and" >&2
-    echo "$SG_ID keeps its current rules. Change its port 22 rules yourself, or set" >&2
-    echo "SG_NAME to a new name." >&2
+    SSH_WARNING="WARNING: SSH_CIDR was not applied, so this run did not limit SSH to $SSH_CIDR.
+It only affects a new security group, and $SG_ID keeps its current rules.
+Change its port 22 rules yourself, or set SG_NAME to a new name before deploying."
+    printf '\n%s\n\n' "$SSH_WARNING" >&2
   fi
   check_reused_sg
   if [[ -n "$SG_WARNING" ]]; then printf '\n%s\n\n' "$SG_WARNING" >&2; fi
@@ -198,4 +208,6 @@ cat <<MSG
   Do not open port 8080.
 ================================================================
 MSG
+# Repeated here because the lines above push the first copy out of view.
+if [[ -n "$SSH_WARNING" ]]; then printf '\n%s\n' "$SSH_WARNING" >&2; fi
 if [[ -n "$SG_WARNING" ]]; then printf '\n%s\n' "$SG_WARNING" >&2; fi

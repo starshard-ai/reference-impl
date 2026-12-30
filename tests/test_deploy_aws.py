@@ -49,7 +49,7 @@ def deploy(tmp_path):
     fake.chmod(0o755)
     log = tmp_path / "calls.jsonl"
 
-    def run(sg="None", rules="[]", expect=0, **env):
+    def run(sg="None", rules="[]", expect=0, stderr=subprocess.PIPE, **env):
         result = subprocess.run(
             ["bash", str(SCRIPT)],
             env={
@@ -61,7 +61,8 @@ def deploy(tmp_path):
                 "FAKE_RULES": rules,
                 **env,
             },
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=stderr,
             text=True,
             timeout=30,
             check=False,
@@ -153,16 +154,49 @@ def test_ssh_is_open_with_a_note_by_default(deploy):
     assert "NOTE: anyone can reach SSH" in result.stderr
 
 
-def test_ssh_cidr_limits_a_new_group(deploy):
-    result, calls = deploy(SSH_CIDR="203.0.113.0/24")
-    assert _ssh_cidrs(calls) == ["203.0.113.0/24"]
-    assert "NOTE" not in result.stderr
+@pytest.mark.parametrize("cidr", ["203.0.113.0/24", "10.0.0.0/8", "203.0.113.7/32"])
+def test_ssh_cidr_limits_a_new_group(deploy, cidr):
+    result, calls = deploy(SSH_CIDR=cidr)
+    assert _ssh_cidrs(calls) == [cidr]
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("cidr", ["0.0.0.0/0", "203.0.113.7/0"])
+def test_ssh_cidr_open_to_everyone_gets_the_same_note(deploy, cidr):
+    result, calls = deploy(SSH_CIDR=cidr)
+    assert _ssh_cidrs(calls) == [cidr]
+    assert "NOTE: anyone can reach SSH" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("cidr", "addresses"),
+    [("203.0.113.7/1", 2**31), ("203.0.113.7/3", 2**29), ("10.0.0.0/7", 2**25)],
+)
+def test_very_wide_ssh_cidr_is_applied_with_a_note(deploy, cidr, addresses):
+    result, calls = deploy(SSH_CIDR=cidr)
+    assert _ssh_cidrs(calls) == [cidr]
+    assert f"NOTE: SSH_CIDR={cidr} lets {addresses} addresses reach SSH" in result.stderr
+    assert "anyone can reach SSH" not in result.stderr
 
 
 def test_ssh_cidr_is_not_applied_to_a_reused_group(deploy):
     result, calls = deploy(sg="sg-old", SSH_CIDR="203.0.113.7/32")
     assert _ingress_calls(calls) == []
-    assert "SSH_CIDR was not applied" in result.stderr
+    # Shown when the group is found and again after the closing instructions.
+    assert result.stderr.count("SSH_CIDR was not applied") == 2
+
+
+def test_both_reused_group_warnings_are_repeated_at_the_end(deploy):
+    rules = [_rule("sgr-a", "tcp", 8080, 8080, CidrIpv4="0.0.0.0/0")]
+    result, _ = deploy(
+        sg="sg-old",
+        rules=json.dumps(rules),
+        SSH_CIDR="203.0.113.7/32",
+        stderr=subprocess.STDOUT,  # one stream, so the order is visible
+    )
+    ending = result.stdout.split("Do not open port 8080.")[1]
+    assert "SSH_CIDR was not applied" in ending
+    assert "still allows inbound port 8080" in ending
 
 
 @pytest.mark.parametrize(
