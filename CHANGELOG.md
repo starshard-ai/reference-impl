@@ -19,6 +19,9 @@ artifact, so breaking changes may happen — they will be called out.
 - `scripts/deploy-aws.sh` warns when it reuses a security group that still allows
   port 8080 and prints the command to remove each rule. It does not change the
   group itself.
+- `scripts/deploy-aws.sh` accepts an optional `SSH_CIDR` that limits SSH in a new
+  security group to one IPv4 range. Unset, SSH stays open to any address and the
+  script says so.
 - `HUB_HOST` defaults to `127.0.0.1` in the app settings.
 
 ### Security
@@ -30,6 +33,9 @@ artifact, so breaking changes may happen — they will be called out.
 ### Fixed
 - README: health check version, and Claude Code setup now uses
   `claude mcp add`. INSTALL: describe where the hub actually listens.
+- `scripts/deploy-aws.sh` no longer base64-encodes the user data itself. The
+  `aws` command already does, and older cloud-init versions do not undo the
+  second layer.
 
 ## [0.3.1] — 2026-04-25
 

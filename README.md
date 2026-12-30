@@ -101,7 +101,7 @@ bash scripts/deploy-aws.sh
 
 Provisions a t4g.small in ap-northeast-1, installs Docker, and runs the hub on
 the instance's localhost. Needs `aws` CLI configured. The script opens only port
-22 (SSH, from any address) in a new security group, then prints an MCP config
+22 (SSH) in a new security group, then prints an MCP config
 snippet and a tunnel command like this one. Keep it running while you use the hub:
 
 ```sh
@@ -109,6 +109,12 @@ ssh -i ~/.ssh/starshard-deploy.pem -o ExitOnForwardFailure=yes -N \
   -L 8080:127.0.0.1:8080 ubuntu@<public-ip>
 curl -s http://localhost:8080/healthz   # in a second terminal
 ```
+
+By default, SSH accepts connections from any address, and logging in needs the
+key. To allow only your own network, set `SSH_CIDR` to an IPv4 range before the
+first run, for example `export SSH_CIDR=203.0.113.7/32`. If your address changes
+later, update the security group or you will not be able to connect. A security
+group that already exists keeps its rules; the script warns you instead.
 
 Each device needs the SSH key and its own tunnel. To serve the hub over the
 internet instead, use the Cloudflare Tunnel setup in [`INSTALL.md`](./INSTALL.md).

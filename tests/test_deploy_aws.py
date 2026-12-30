@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runs scripts/deploy-aws.sh against a fake `aws`. No AWS account is involved."""
+"""Runs scripts/deploy-aws.sh against a fake `aws`. No AWS account is involved.
+
+The fake returns canned text, except for security group rules: there it evaluates
+the script's own --query with jmespath, the library the real CLI uses.
+"""
 from __future__ import annotations
 
-import base64
 import json
 import os
 import subprocess
@@ -15,17 +18,23 @@ SCRIPT = Path(__file__).parent.parent / "scripts" / "deploy-aws.sh"
 
 FAKE_AWS = f"""#!{sys.executable}
 import json, os, sys
+import jmespath
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as log:
     log.write(json.dumps(args) + "\\n")
 command = args[1]
 if command == "describe-security-group-rules" and os.environ["FAKE_RULES"] == "error":
     sys.exit("AccessDenied")
+if command == "describe-security-group-rules":
+    rules = json.loads(os.environ["FAKE_RULES"])
+    query = args[args.index("--query") + 1]
+    for row in jmespath.search(query, {{"SecurityGroupRules": rules}}):
+        print(*("None" if value is None else value for value in row), sep="\\t")
+    sys.exit()
 print({{
     "describe-images": "ami-1",
     "describe-security-groups": os.environ["FAKE_SG"],
     "create-security-group": "sg-new",
-    "describe-security-group-rules": os.environ["FAKE_RULES"],
     "run-instances": "i-1",
     "describe-instances": "203.0.113.7",
 }}.get(command, ""))
@@ -40,7 +49,7 @@ def deploy(tmp_path):
     fake.chmod(0o755)
     log = tmp_path / "calls.jsonl"
 
-    def run(sg="None", rules=""):
+    def run(sg="None", rules="[]", expect=0, **env):
         result = subprocess.run(
             ["bash", str(SCRIPT)],
             env={
@@ -50,18 +59,31 @@ def deploy(tmp_path):
                 "FAKE_LOG": str(log),
                 "FAKE_SG": sg,
                 "FAKE_RULES": rules,
+                **env,
             },
             capture_output=True,
             text=True,
             timeout=30,
             check=False,
         )
-        assert result.returncode == 0, result.stderr
-        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        assert result.returncode == expect, result.stderr
+        lines = log.read_text().splitlines() if log.exists() else []
+        calls = [json.loads(line) for line in lines]
         assert not any(c[1].startswith("revoke") for c in calls)
         return result, calls
 
     return run
+
+
+def _rule(rule_id, protocol, first, last, *, egress=False, **source):
+    return {
+        "SecurityGroupRuleId": rule_id,
+        "IsEgress": egress,
+        "IpProtocol": protocol,
+        "FromPort": first,
+        "ToPort": last,
+        **source,
+    }
 
 
 def _ingress_calls(calls):
@@ -74,7 +96,9 @@ def test_new_deploy_is_loopback_only(deploy):
     assert [c[c.index("--port") + 1] for c in ingress] == ["22"]
 
     run_call = next(c for c in calls if c[1] == "run-instances")
-    user_data = base64.b64decode(run_call[run_call.index("--user-data") + 1]).decode()
+    # Plain text: the real CLI does the base64 encoding.
+    user_data = run_call[run_call.index("--user-data") + 1]
+    assert user_data.startswith("#cloud-config\n")
     assert "HUB_API_TOKEN=test-token" in user_data
     assert "HUB_PUBLISH_HOST" not in user_data
 
@@ -84,16 +108,18 @@ def test_new_deploy_is_loopback_only(deploy):
 
 
 def test_reused_group_with_open_port_warns_without_changing_it(deploy):
-    rules = (
-        "sgr-a\ttcp\t8080\t8080\t0.0.0.0/0\tNone\tNone\tNone\n"
-        "sgr-b\t-1\t-1\t-1\tNone\t::/0\tNone\tNone"
-    )
-    result, calls = deploy(sg="sg-old", rules=rules)
+    rules = [
+        _rule("sgr-a", "tcp", 8080, 8080, CidrIpv4="0.0.0.0/0"),
+        _rule("sgr-b", "-1", -1, -1, CidrIpv6="::/0"),
+        _rule("sgr-c", "tcp", 0, 65535, ReferencedGroupInfo={"GroupId": "sg-x"}),
+    ]
+    result, calls = deploy(sg="sg-old", rules=json.dumps(rules))
     assert _ingress_calls(calls) == []
     assert "sgr-a (tcp 8080-8080 from 0.0.0.0/0)" in result.stderr
     assert "sgr-b (all traffic from ::/0)" in result.stderr
-    assert result.stderr.count("Also covers other ports") == 2  # sgr-b, shown twice
-    for rule in ("sgr-a", "sgr-b"):
+    assert result.stderr.count("Also covers other ports") == 4  # b and c, shown twice
+    assert "sgr-c (tcp 0-65535 from sg-x)" in result.stderr
+    for rule in ("sgr-a", "sgr-b", "sgr-c"):
         assert (
             "aws ec2 revoke-security-group-ingress --region ap-northeast-1 "
             f"--group-id sg-old --security-group-rule-ids {rule}\n"
@@ -101,10 +127,48 @@ def test_reused_group_with_open_port_warns_without_changing_it(deploy):
 
 
 def test_reused_group_without_open_port_is_quiet(deploy):
-    result, _ = deploy(sg="sg-old")
+    rules = [
+        _rule("sgr-ssh", "tcp", 22, 22, CidrIpv4="0.0.0.0/0"),
+        _rule("sgr-below", "tcp", 1, 8079, CidrIpv4="0.0.0.0/0"),
+        _rule("sgr-above", "tcp", 8081, 9000, CidrIpv4="0.0.0.0/0"),
+        _rule("sgr-udp", "udp", 8080, 8080, CidrIpv4="0.0.0.0/0"),
+        _rule("sgr-out", "-1", -1, -1, egress=True, CidrIpv4="0.0.0.0/0"),
+    ]
+    result, _ = deploy(sg="sg-old", rules=json.dumps(rules))
     assert "WARNING" not in result.stderr
 
 
 def test_unreadable_group_rules_warn(deploy):
     result, _ = deploy(sg="sg-old", rules="error")
     assert "could not read the rules of security group sg-old" in result.stderr
+
+
+def _ssh_cidrs(calls):
+    return [c[c.index("--cidr") + 1] for c in _ingress_calls(calls)]
+
+
+def test_ssh_is_open_with_a_note_by_default(deploy):
+    result, calls = deploy()
+    assert _ssh_cidrs(calls) == ["0.0.0.0/0"]
+    assert "NOTE: anyone can reach SSH" in result.stderr
+
+
+def test_ssh_cidr_limits_a_new_group(deploy):
+    result, calls = deploy(SSH_CIDR="203.0.113.0/24")
+    assert _ssh_cidrs(calls) == ["203.0.113.0/24"]
+    assert "NOTE" not in result.stderr
+
+
+def test_ssh_cidr_is_not_applied_to_a_reused_group(deploy):
+    result, calls = deploy(sg="sg-old", SSH_CIDR="203.0.113.7/32")
+    assert _ingress_calls(calls) == []
+    assert "SSH_CIDR was not applied" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "cidr", ["203.0.113.7", "256.0.0.1/32", "10.0.0.0/33", "2001:db8::/32", "1.2.3.4/32 x"]
+)
+def test_bad_ssh_cidr_stops_before_any_aws_call(deploy, cidr):
+    result, calls = deploy(expect=1, SSH_CIDR=cidr)
+    assert calls == []
+    assert "SSH_CIDR must be an IPv4 range" in result.stderr

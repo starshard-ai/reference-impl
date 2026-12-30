@@ -2,3 +2,5 @@
 pytest>=8.3
 httpx>=0.27
 ruff>=0.7
+# the query language of `aws --query`; tests/test_deploy_aws.py evaluates it
+jmespath>=1.0
