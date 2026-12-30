@@ -71,18 +71,23 @@ uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8080
 
 ### Opening the hub to your LAN
 
-Both setups accept connections from this machine only. To let other machines
-connect, change one thing:
+By default, both setups listen on this machine's loopback address only. With
+Docker releases older than 28.0.0, machines on the same L2 network segment
+[can still reach](https://docs.docker.com/engine/network/port-publishing/) ports
+published on loopback. To let other machines connect, change one thing:
 
 - Docker Compose: set `HUB_PUBLISH_HOST=0.0.0.0` in `.env`, then rerun step 2.
 - From source: pass `--host 0.0.0.0` to `uvicorn`. Setting `HUB_HOST` alone does
   not change where `uvicorn` listens.
 
+A running container keeps its old port binding until step 2 recreates it. A
+`HUB_PUBLISH_HOST` exported in your shell overrides the one in `.env`.
+
 Risks: traffic is plain HTTP, so anyone who can observe it can read your
 memories and the bearer token, and that token gives full read and write access.
-`/healthz` and `/docs` need no token. Docker-published ports can also bypass host
-firewalls such as `ufw`. Only do this on a network you trust; for access over
-the internet use [`INSTALL.md`](./INSTALL.md).
+`/healthz`, `/docs`, `/redoc` and `/openapi.json` need no token. Docker-published
+ports can also bypass host firewalls such as `ufw`. Only do this on a network
+you trust; for access over the internet use [`INSTALL.md`](./INSTALL.md).
 
 ## Five-minute setup (AWS, your own box)
 
