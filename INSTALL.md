@@ -1,8 +1,24 @@
 # Public deployment — Cloudflare Tunnel + Access
 
-Your memory hub binds to `127.0.0.1:8080` inside a container. To expose it
-publicly over HTTPS, without opening a port on your router, we front it with
-Cloudflare Tunnel (the outbound `cloudflared` client) and gate access with
+With the default `compose.yaml`, the hub listens on all interfaces inside its
+container, but Docker publishes it only on the host's `127.0.0.1:8080`. With
+Docker 28.0.0 or later, other machines cannot reach it directly; on older
+releases, machines on the same L2 network segment
+[still can](https://docs.docker.com/engine/network/port-publishing/). Leave
+`HUB_PUBLISH_HOST` at its default for this setup: `cloudflared` runs on the same
+host and uses localhost.
+
+> **If you used `scripts/deploy-aws.sh`,** port 8080 is open to the internet and
+> bypasses Cloudflare Access until you close it:
+>
+> 1. In `/opt/starshard`, run `git pull` if the instance predates
+>    `HUB_PUBLISH_HOST`; the old `compose.yaml` ignores it.
+> 2. Set `HUB_PUBLISH_HOST=127.0.0.1` in `/opt/starshard/.env`.
+> 3. Run `docker compose --env-file .env up --build -d`.
+> 4. Remove the port 8080 rule from the security group.
+
+To expose the hub publicly over HTTPS, without opening a port on your router, we
+front it with Cloudflare Tunnel (the outbound `cloudflared` client) and gate access with
 Cloudflare Access (email-OTP login). Your agent bearer token still protects the
 API surface; Access adds a human-identity layer for browsers that hit `/docs`
 or similar.
