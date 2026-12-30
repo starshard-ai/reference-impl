@@ -1,6 +1,9 @@
 # Public deployment — Cloudflare Tunnel + Access
 
-Your memory hub binds to `127.0.0.1:8080` inside a container. To expose it
+With the default `compose.yaml`, the hub listens on all interfaces inside its
+container, but Docker publishes it only on the host's `127.0.0.1:8080`, so other
+machines cannot reach it directly. Leave `HUB_PUBLISH_HOST` at its default for
+this setup: `cloudflared` runs on the same host and uses localhost. To expose it
 publicly over HTTPS, without opening a port on your router, we front it with
 Cloudflare Tunnel (the outbound `cloudflared` client) and gate access with
 Cloudflare Access (email-OTP login). Your agent bearer token still protects the

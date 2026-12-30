@@ -47,21 +47,42 @@ docker compose --env-file .env up --build -d
 
 # 3. Health check
 curl -s http://localhost:8080/healthz
-# -> {"ok":true,"version":"0.2.0"}
+# -> {"ok":true,"version":"0.3.0"}
 
-# 4. Wire your Claude Code — add to ~/.claude/mcp.json:
-# {
-#   "mcpServers": {
-#     "starshard-hub": {
-#       "type": "http",
-#       "url": "http://localhost:8080/mcp",
-#       "headers": {"Authorization": "Bearer <paste from .hub_token>"}
-#     }
-#   }
-# }
+# 4. Wire your Claude Code (user scope = available in all your projects)
+claude mcp add --transport http --scope user starshard-hub \
+  http://localhost:8080/mcp --header "Authorization: Bearer $(cat .hub_token)"
+claude mcp get starshard-hub
 
 # 5. Append templates/CLAUDE.md to ~/.claude/CLAUDE.md so the agent uses it.
 ```
+
+Claude Code stores the server, including the token, in `~/.claude.json`; see the
+[Claude Code MCP docs](https://code.claude.com/docs/en/mcp).
+
+### Run from source
+
+```sh
+pip install -r requirements.txt
+mkdir -p data
+export HUB_API_TOKEN=$(cat .hub_token) HUB_DB_PATH=./data/hub.sqlite
+uvicorn --factory app.main:create_app --host 127.0.0.1 --port 8080
+```
+
+### Opening the hub to your LAN
+
+Both setups accept connections from this machine only. To let other machines
+connect, change one thing:
+
+- Docker Compose: set `HUB_PUBLISH_HOST=0.0.0.0` in `.env`, then rerun step 2.
+- From source: pass `--host 0.0.0.0` to `uvicorn`. Setting `HUB_HOST` alone does
+  not change where `uvicorn` listens.
+
+Risks: traffic is plain HTTP, so anyone who can observe it can read your
+memories and the bearer token, and that token gives full read and write access.
+`/healthz` and `/docs` need no token. Docker-published ports can also bypass host
+firewalls such as `ufw`. Only do this on a network you trust; for access over
+the internet use [`INSTALL.md`](./INSTALL.md).
 
 ## Five-minute setup (AWS, your own box)
 
@@ -73,7 +94,8 @@ echo "Save this token: $HUB_API_TOKEN"
 bash scripts/deploy-aws.sh
 ```
 
-Provisions a t4g.small in ap-northeast-1, installs Docker, runs the hub,
+Provisions a t4g.small in ap-northeast-1, installs Docker, runs the hub with
+`HUB_PUBLISH_HOST=0.0.0.0` (port 8080 is open to the internet over plain HTTP),
 prints public IP + MCP config snippet. Needs `aws` CLI configured (see
 [`INSTALL.md`](./INSTALL.md) for the production-grade Cloudflare Tunnel
 variant — do that before trusting it with real data).

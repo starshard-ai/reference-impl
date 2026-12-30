@@ -26,7 +26,7 @@ class Settings:
         return cls(
             api_token=token,
             db_path=os.environ.get("HUB_DB_PATH", "/data/hub.sqlite"),
-            host=os.environ.get("HUB_HOST", "0.0.0.0"),
+            host=os.environ.get("HUB_HOST", "127.0.0.1"),
             port=int(os.environ.get("HUB_PORT", "8080")),
             max_content_bytes=int(os.environ.get("HUB_MAX_CONTENT_BYTES", str(200 * 1024))),
             default_limit=int(os.environ.get("HUB_DEFAULT_LIMIT", "20")),

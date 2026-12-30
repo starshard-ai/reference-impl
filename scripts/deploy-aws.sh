@@ -75,6 +75,7 @@ runcmd:
   - cd /opt/starshard && mkdir -p data
   - echo 'HUB_API_TOKEN=${HUB_API_TOKEN}' > /opt/starshard/.env
   - echo 'HUB_DB_PATH=/data/hub.sqlite' >> /opt/starshard/.env
+  - echo 'HUB_PUBLISH_HOST=0.0.0.0' >> /opt/starshard/.env
   - cd /opt/starshard && docker compose --env-file .env up -d --build
 EOF
 )
