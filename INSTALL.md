@@ -137,7 +137,10 @@ step 1.
 These steps have not been run against a real AWS instance. If you changed the
 script's region or security group name, change them here too.
 
-1. On your computer, find the rules that allow port 8080 and remove them:
+1. Before removing anything, check that you can log in over SSH. If one rule
+   covers both 22 and 8080, add a separate rule for port 22 first.
+
+   Then, on your computer, find the rules that allow port 8080 and remove them:
 
    ```sh
    REGION=ap-northeast-1

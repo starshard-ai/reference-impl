@@ -9,6 +9,9 @@
 #   export HUB_API_TOKEN
 #   bash scripts/deploy-aws.sh
 #
+# Optional: SSH_CIDR=203.0.113.7/32 limits SSH in a new security group to that
+# IPv4 range. Unset, SSH is open to any address (key required).
+#
 # Result: prints an SSH tunnel command and a ready-to-use MCP config snippet.
 #
 # This is a minimum-viable deployer. To serve the hub over the internet, use
@@ -20,10 +23,23 @@ REGION="${AWS_REGION:-ap-northeast-1}"
 INSTANCE_TYPE="${INSTANCE_TYPE:-t4g.small}"
 KEY_NAME="${KEY_NAME:-starshard-deploy}"
 SG_NAME="${SG_NAME:-starshard-hub-sg}"
+SSH_CIDR="${SSH_CIDR:-}"   # IPv4 range allowed to SSH; empty = any address
 AMI_ID="${AMI_ID:-}"   # auto-resolve if empty (Ubuntu 24.04 arm64 in given region)
 
 if [[ -z "${HUB_API_TOKEN:-}" ]]; then
   echo "ERROR: HUB_API_TOKEN must be set (see usage above)." >&2
+  exit 1
+fi
+
+# Checked before any AWS call: a rejected range would leave behind a security
+# group without an SSH rule, which the next run would reuse.
+valid_ipv4_cidr() {
+  local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+  local pattern="^${octet}(\.${octet}){3}/(3[0-2]|[12]?[0-9])\$"
+  [[ "$1" =~ $pattern ]]
+}
+if [[ -n "$SSH_CIDR" ]] && ! valid_ipv4_cidr "$SSH_CIDR"; then
+  echo "ERROR: SSH_CIDR must be an IPv4 range such as 203.0.113.7/32 (got: $SSH_CIDR)." >&2
   exit 1
 fi
 
@@ -98,14 +114,24 @@ if [[ "$SG_ID" == "None" || -z "$SG_ID" ]]; then
     --group-name "$SG_NAME" --description "Starshard hub" \
     --query 'GroupId' --output text)
   aws ec2 authorize-security-group-ingress --region "$REGION" --group-id "$SG_ID" \
-    --protocol tcp --port 22 --cidr 0.0.0.0/0
-  echo "Created SG $SG_ID with port 22 open."
+    --protocol tcp --port 22 --cidr "${SSH_CIDR:-0.0.0.0/0}"
+  echo "Created SG $SG_ID with port 22 open to ${SSH_CIDR:-any address}."
+  if [[ -z "$SSH_CIDR" ]]; then
+    echo "NOTE: anyone can reach SSH, though logging in needs your key. To limit it," >&2
+    echo "change the group's port 22 rule. For a new group, set SSH_CIDR beforehand." >&2
+  fi
 else
   echo "SG $SG_ID already exists."
+  if [[ -n "$SSH_CIDR" ]]; then
+    echo "WARNING: SSH_CIDR was not applied. It only affects a new security group, and" >&2
+    echo "$SG_ID keeps its current rules. Change its port 22 rules yourself, or set" >&2
+    echo "SG_NAME to a new name." >&2
+  fi
   check_reused_sg
   if [[ -n "$SG_WARNING" ]]; then printf '\n%s\n\n' "$SG_WARNING" >&2; fi
 fi
 
+# Pass this as plain text: `aws ec2 run-instances` base64-encodes it.
 echo "=== [4/6] rendering cloud-init user data ==="
 USER_DATA=$(cat <<EOF
 #cloud-config
@@ -121,13 +147,12 @@ runcmd:
   - cd /opt/starshard && docker compose --env-file .env up -d --build
 EOF
 )
-USER_DATA_B64=$(printf '%s' "$USER_DATA" | base64 | tr -d '\n')
 
 echo "=== [5/6] launching instance ==="
 INSTANCE_ID=$(aws ec2 run-instances --region "$REGION" \
   --image-id "$AMI_ID" --instance-type "$INSTANCE_TYPE" \
   --key-name "$KEY_NAME" --security-group-ids "$SG_ID" \
-  --user-data "$USER_DATA_B64" \
+  --user-data "$USER_DATA" \
   --tag-specifications 'ResourceType=instance,Tags=[{Key=Name,Value=starshard-hub}]' \
   --query 'Instances[0].InstanceId' --output text)
 echo "Instance: $INSTANCE_ID"
