@@ -8,14 +8,9 @@ releases, machines on the same L2 network segment
 `HUB_PUBLISH_HOST` at its default for this setup: `cloudflared` runs on the same
 host and uses localhost.
 
-> **If you used `scripts/deploy-aws.sh`,** port 8080 is open to the internet and
-> bypasses Cloudflare Access until you close it:
->
-> 1. In `/opt/starshard`, run `git pull` if the instance predates
->    `HUB_PUBLISH_HOST`; the old `compose.yaml` ignores it.
-> 2. Set `HUB_PUBLISH_HOST=127.0.0.1` in `/opt/starshard/.env`.
-> 3. Run `docker compose --env-file .env up --build -d`.
-> 4. Remove the port 8080 rule from the security group.
+> **If you used an older `scripts/deploy-aws.sh`,** port 8080 may be open to the
+> internet, which also bypasses Cloudflare Access. Follow
+> [Closing an older AWS deployment](#closing-an-older-aws-deployment) first.
 
 To expose the hub publicly over HTTPS, without opening a port on your router, we
 front it with Cloudflare Tunnel (the outbound `cloudflared` client) and gate access with
@@ -130,6 +125,73 @@ HUB_TOKEN=...
 curl -sH "Authorization: Bearer $HUB_TOKEN" https://hub.example.com/memory
 # Expect: JSON array.
 ```
+
+## Closing an older AWS deployment
+
+Older versions of `scripts/deploy-aws.sh` opened port 8080 to the internet over
+plain HTTP. Updating this repository does not change instances that are already
+running. Close the port before you replace the token, so the new token is never
+sent in the clear. Clients that connect directly to port 8080 lose access at
+step 1.
+
+These steps have not been run against a real AWS instance. If you changed the
+script's region or security group name, change them here too.
+
+1. On your computer, find the rules that allow port 8080 and remove them:
+
+   ```sh
+   REGION=ap-northeast-1
+   SG_ID=$(aws ec2 describe-security-groups --region "$REGION" \
+     --filters Name=group-name,Values=starshard-hub-sg \
+     --query 'SecurityGroups[0].GroupId' --output text)
+   aws ec2 describe-security-group-rules --region "$REGION" \
+     --filters "Name=group-id,Values=$SG_ID" \
+     --query 'SecurityGroupRules[?IsEgress==`false`].[SecurityGroupRuleId,IpProtocol,FromPort,ToPort,CidrIpv4,CidrIpv6]' \
+     --output table
+
+   # Repeat for each rule that covers port 8080. Keep port 22 allowed.
+   aws ec2 revoke-security-group-ingress --region "$REGION" \
+     --group-id "$SG_ID" --security-group-rule-ids <sgr-id>
+   ```
+
+   If the instance has other security groups, check those as well.
+
+2. On the instance, update the code, publish on localhost only, and set a new
+   token. The script cloned the repository as root, so both `git pull` and any
+   edit to `.env` need `sudo`; without it, git stops with "dubious ownership":
+
+   ```sh
+   cd /opt/starshard
+   sudo git pull
+   grep HUB_PUBLISH_HOST compose.yaml   # must print a line; if not, stop here
+   NEW_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+   sudo sed -i -e '/^HUB_PUBLISH_HOST=/d' \
+     -e "s/^HUB_API_TOKEN=.*/HUB_API_TOKEN=$NEW_TOKEN/" .env
+   sudo docker compose --env-file .env up --build -d
+   sudo docker compose --env-file .env port hub 8080   # expect 127.0.0.1:8080
+   echo "Save this token: $NEW_TOKEN"
+   ```
+
+3. From your computer, check that the port is closed. This should fail:
+
+   ```sh
+   curl -m 5 http://<public-ip>:8080/healthz
+   ```
+
+4. Open a tunnel, then put the new token in every client and in any mirror,
+   digest or assumption-checker job that uses the old one:
+
+   ```sh
+   ssh -i ~/.ssh/starshard-deploy.pem -o ExitOnForwardFailure=yes -N \
+     -L 8080:127.0.0.1:8080 ubuntu@<public-ip>
+   ```
+
+   Clients now use `http://localhost:8080/mcp`. For access without SSH, follow
+   the Cloudflare Tunnel steps above.
+
+A new token does not undo earlier access. Anyone who captured the old one could
+have read or changed your memories, so replace any secrets stored there and
+review recent changes.
 
 ## Security notes
 

@@ -11,12 +11,21 @@ artifact, so breaking changes may happen — they will be called out.
 ### Changed
 - **Breaking:** `compose.yaml` publishes port 8080 on `127.0.0.1` only. To keep
   serving other machines, set `HUB_PUBLISH_HOST=0.0.0.0` in `.env`.
-  `scripts/deploy-aws.sh` sets it for new instances. Existing containers keep
-  the old, open binding until they are recreated.
-- **Upgrading an existing `deploy-aws.sh` instance:** before recreating the
-  container, add `HUB_PUBLISH_HOST=0.0.0.0` to `/opt/starshard/.env` to keep the
-  public port, or follow the note at the top of `INSTALL.md` to close it.
+  Existing containers keep the old, open binding until they are recreated.
+- **Breaking:** `scripts/deploy-aws.sh` no longer exposes the hub to the internet.
+  New instances serve it on localhost only, new security groups open only port
+  22, and the script prints an SSH tunnel command. Tested with a stand-in for the
+  `aws` command, not on real AWS.
+- `scripts/deploy-aws.sh` warns when it reuses a security group that still allows
+  port 8080 and prints the command to remove each rule. It does not change the
+  group itself.
 - `HUB_HOST` defaults to `127.0.0.1` in the app settings.
+
+### Security
+- **Instances already deployed with `deploy-aws.sh` do not change by themselves.**
+  They served the token and all memories over plain HTTP on a public port. Close
+  port 8080 and replace the token: see "Closing an older AWS deployment" in
+  `INSTALL.md`.
 
 ### Fixed
 - README: health check version, and Claude Code setup now uses

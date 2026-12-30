@@ -91,7 +91,7 @@ you trust; for access over the internet use [`INSTALL.md`](./INSTALL.md).
 
 ## Five-minute setup (AWS, your own box)
 
-If you want the hub reachable from multiple devices:
+If you want the hub on a server that you reach over SSH:
 
 ```sh
 export HUB_API_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
@@ -99,11 +99,30 @@ echo "Save this token: $HUB_API_TOKEN"
 bash scripts/deploy-aws.sh
 ```
 
-Provisions a t4g.small in ap-northeast-1, installs Docker, runs the hub with
-`HUB_PUBLISH_HOST=0.0.0.0` (port 8080 is open to the internet over plain HTTP),
-prints public IP + MCP config snippet. Needs `aws` CLI configured (see
-[`INSTALL.md`](./INSTALL.md) for the production-grade Cloudflare Tunnel
-variant — do that before trusting it with real data).
+Provisions a t4g.small in ap-northeast-1, installs Docker, and runs the hub on
+the instance's localhost. Needs `aws` CLI configured. The script opens only port
+22 (SSH, from any address) in a new security group, then prints an MCP config
+snippet and a tunnel command like this one. Keep it running while you use the hub:
+
+```sh
+ssh -i ~/.ssh/starshard-deploy.pem -o ExitOnForwardFailure=yes -N \
+  -L 8080:127.0.0.1:8080 ubuntu@<public-ip>
+curl -s http://localhost:8080/healthz   # in a second terminal
+```
+
+Each device needs the SSH key and its own tunnel. To serve the hub over the
+internet instead, use the Cloudflare Tunnel setup in [`INSTALL.md`](./INSTALL.md).
+
+If the script reuses a security group that still allows port 8080, it warns you
+and prints the command to remove the rule; it does not change the group.
+
+**Already deployed with an older version of this script?** That instance does not
+change by itself: port 8080 stays open to the internet over plain HTTP. Close it
+and replace the token by following
+[Closing an older AWS deployment](./INSTALL.md#closing-an-older-aws-deployment).
+
+This version of the script has been run only against a stand-in for the `aws`
+command, not against a real AWS account.
 
 ## Self-improvement surfaces
 
